@@ -109,7 +109,7 @@ const sectionPaths: Record<Section, string> = {
 }
 
 function routeNameForPath(pathname: string): string | undefined {
-  const match = pathname.match(/^\/gateway\/api-routes\/([^/]+)\/?$/)
+  const match = /^\/gateway\/api-routes\/([^/]+)\/?$/.exec(pathname)
   if (!match) return undefined
   try {
     return decodeURIComponent(match[1])
@@ -119,12 +119,25 @@ function routeNameForPath(pathname: string): string | undefined {
 }
 
 function sectionForPath(pathname: string): Section {
-  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+  let path = pathname
+  while (path.length > 1 && path.endsWith('/')) {
+    path = path.slice(0, -1)
+  }
   if (path === sectionPaths['API routes'] || routeNameForPath(path)) return 'API routes'
   const entry = (Object.entries(sectionPaths) as [Section, string][]).find(
     ([, sectionPath]) => sectionPath === path,
   )
   return entry?.[0] ?? 'Overview'
+}
+
+function resolveBackendHealth(fulfilled: number, total: number): BackendHealth {
+  if (fulfilled === total) return 'connected'
+  if (fulfilled > 0) return 'degraded'
+  return 'offline'
+}
+
+function settledArrayLength(result: PromiseSettledResult<unknown>): number {
+  return result.status === 'fulfilled' && Array.isArray(result.value) ? result.value.length : 0
 }
 
 function healthLabel(locale: Locale, health: BackendHealth) {
@@ -145,6 +158,164 @@ export function App() {
     <Providers>
       <AppContent />
     </Providers>
+  )
+}
+
+function Sidebar({
+  collapsed,
+  section,
+  locale,
+  tx,
+  routeCount,
+  onSelect,
+}: {
+  readonly collapsed: boolean
+  readonly section: Section
+  readonly locale: Locale
+  readonly tx: (value: string) => string
+  readonly routeCount: number
+  readonly onSelect: (nextSection: Section) => void
+}) {
+  const docsLabel = pickText(locale, '官方文档', 'Documentation')
+  return (
+    <aside className={`sidebar${collapsed ? ' collapsed' : ''}`}>
+      <div className="brand">
+        <div className="brand-mark">
+          <img src={oakleafLogo} alt="Apache Pixiu" />
+        </div>
+        <div className="brand-text">
+          <strong>PIXIU</strong>
+          <span>Gateway Admin</span>
+        </div>
+      </div>
+      <nav className="sidebar-nav" aria-label={pickText(locale, '主导航', 'Primary navigation')}>
+        {navGroups.map((group) => (
+          <div className="nav-group" key={group.id}>
+            <span className="nav-group-label">{pickText(locale, group.zh, group.en)}</span>
+            {group.items.map(([label, Icon]) => (
+              <button
+                type="button"
+                className={section === label ? 'nav-item active' : 'nav-item'}
+                onClick={() => onSelect(label)}
+                key={label}
+                title={collapsed ? tx(label) : undefined}
+                aria-label={tx(label)}
+              >
+                <Icon size={17} />
+                <span>{tx(label)}</span>
+                {label === 'API routes' && <em>{routeCount}</em>}
+              </button>
+            ))}
+          </div>
+        ))}
+      </nav>
+      <div className="sidebar-bottom">
+        <button
+          type="button"
+          className={section === 'Settings' ? 'nav-item active' : 'nav-item'}
+          onClick={() => onSelect('Settings')}
+          title={collapsed ? tx('Settings') : undefined}
+          aria-label={tx('Settings')}
+        >
+          <Settings2 size={17} />
+          <span>{tx('Settings')}</span>
+        </button>
+        <a
+          className="nav-item"
+          href="https://dubbo-go-pixiu.github.io/docs/"
+          target="_blank"
+          rel="noreferrer"
+          title={collapsed ? docsLabel : undefined}
+          aria-label={docsLabel}
+        >
+          <BookOpen size={17} />
+          <span>{docsLabel}</span>
+        </a>
+      </div>
+    </aside>
+  )
+}
+
+function TopbarUserMenu({
+  username,
+  locale,
+  tx,
+  onAccount,
+  onRequestLogout,
+}: {
+  readonly username: string
+  readonly locale: Locale
+  readonly tx: (value: string) => string
+  readonly onAccount: () => void
+  readonly onRequestLogout: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  return (
+    <div className="user-menu" ref={menuRef}>
+      <button
+        type="button"
+        className="user-menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <div className="avatar small">{username.charAt(0).toUpperCase()}</div>
+        <span className="user-menu-name">{username}</span>
+        <ChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="user-menu-popover" role="menu">
+          <div className="user-menu-header">
+            <strong>{username}</strong>
+            <span>{pickText(locale, '当前已登录', 'Signed in')}</span>
+          </div>
+          <button
+            type="button"
+            className="user-menu-item"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              onAccount()
+            }}
+          >
+            <UserRound size={15} />
+            <span>{tx('Account')}</span>
+          </button>
+          <button
+            type="button"
+            className="user-menu-item danger"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              onRequestLogout()
+            }}
+          >
+            <LogOut size={15} />
+            <span>{pickText(locale, '退出登录', 'Log out')}</span>
+          </button>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -180,10 +351,8 @@ function AppContent() {
   )
   const [counts, setCounts] = useState({ resources: 0, clusters: 0, listeners: 0 })
   const [backendHealth, setBackendHealth] = useState<BackendHealth>('checking')
-  const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
-  const userMenuRef = useRef<HTMLDivElement | null>(null)
 
   const updateResourceCount = useCallback(
     (count: number) =>
@@ -200,22 +369,11 @@ function AppContent() {
         if (!active) return
         const results = [resources, clusters, listeners]
         const fulfilled = results.filter((result) => result.status === 'fulfilled').length
-        setBackendHealth(
-          fulfilled === results.length ? 'connected' : fulfilled > 0 ? 'degraded' : 'offline',
-        )
+        setBackendHealth(resolveBackendHealth(fulfilled, results.length))
         setCounts({
-          resources:
-            resources.status === 'fulfilled' && Array.isArray(resources.value)
-              ? resources.value.length
-              : 0,
-          clusters:
-            clusters.status === 'fulfilled' && Array.isArray(clusters.value)
-              ? clusters.value.length
-              : 0,
-          listeners:
-            listeners.status === 'fulfilled' && Array.isArray(listeners.value)
-              ? listeners.value.length
-              : 0,
+          resources: settledArrayLength(resources),
+          clusters: settledArrayLength(clusters),
+          listeners: settledArrayLength(listeners),
         })
       },
     )
@@ -227,24 +385,6 @@ function AppContent() {
   useEffect(() => {
     localStorage.setItem('pixiu_sidebar_collapsed', sidebarCollapsed ? '1' : '0')
   }, [sidebarCollapsed])
-
-  useEffect(() => {
-    if (!userMenuOpen) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
-        setUserMenuOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setUserMenuOpen(false)
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [userMenuOpen])
 
   const performLogout = async () => {
     setLoggingOut(true)
@@ -265,99 +405,50 @@ function AppContent() {
     ? pickText(locale, '切换为浅色主题', 'Switch to light theme')
     : pickText(locale, '切换为深色主题', 'Switch to dark theme')
 
-  const content = useMemo(
-    () =>
-      section === 'Overview' ? (
+  const content = useMemo(() => {
+    if (section === 'Overview') {
+      return (
         <Overview
           locale={locale}
           tx={tx}
           counts={counts}
           onRoutes={() => openSection('API routes')}
         />
-      ) : section === 'API routes' ? (
+      )
+    }
+
+    const sectionPages: Record<Exclude<Section, 'Overview'>, React.ReactNode> = {
+      'API routes': (
         <ResourcePage
           locale={locale}
           routeName={routeName}
           onRouteSelect={openRoute}
           onCountChange={updateResourceCount}
         />
-      ) : section === 'Clusters' ? (
-        <ClusterConfigPage locale={locale} />
-      ) : section === 'Listeners' ? (
-        <ListenerConfigPage locale={locale} />
-      ) : section === 'Plugin groups' ? (
-        <PluginGroupConfigPage locale={locale} />
-      ) : section === 'Rate limiting' ? (
-        <RateLimitPage locale={locale} />
-      ) : section === 'Settings' ? (
-        <BaseInfoPage locale={locale} />
-      ) : section === 'Account' ? (
-        <AccountPage locale={locale} />
-      ) : (
-        <OpaPage locale={locale} />
       ),
-    [section, locale, tx, counts, updateResourceCount, routeName, openRoute, openSection],
-  )
+      Clusters: <ClusterConfigPage locale={locale} />,
+      Listeners: <ListenerConfigPage locale={locale} />,
+      'Plugin groups': <PluginGroupConfigPage locale={locale} />,
+      'Rate limiting': <RateLimitPage locale={locale} />,
+      Settings: <BaseInfoPage locale={locale} />,
+      Account: <AccountPage locale={locale} />,
+      'OPA policies': <OpaPage locale={locale} />,
+    }
+    return sectionPages[section]
+  }, [section, locale, tx, counts, updateResourceCount, routeName, openRoute, openSection])
 
   return (
     <div
       className={`${isDark ? 'app dark' : 'app'}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}
     >
-      <aside className={`sidebar${sidebarCollapsed ? ' collapsed' : ''}`}>
-        <div className="brand">
-          <div className="brand-mark">
-            <img src={oakleafLogo} alt="Apache Pixiu" />
-          </div>
-          <div className="brand-text">
-            <strong>PIXIU</strong>
-            <span>Gateway Admin</span>
-          </div>
-        </div>
-        <nav className="sidebar-nav" aria-label={pickText(locale, '主导航', 'Primary navigation')}>
-          {navGroups.map((group) => (
-            <div className="nav-group" key={group.id}>
-              <span className="nav-group-label">{pickText(locale, group.zh, group.en)}</span>
-              {group.items.map(([label, Icon]) => (
-                <button
-                  type="button"
-                  className={section === label ? 'nav-item active' : 'nav-item'}
-                  onClick={() => openSection(label)}
-                  key={label}
-                  title={sidebarCollapsed ? tx(label) : undefined}
-                  aria-label={tx(label)}
-                >
-                  <Icon size={17} />
-                  <span>{tx(label)}</span>
-                  {label === 'API routes' && <em>{counts.resources}</em>}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <button
-            type="button"
-            className={section === 'Settings' ? 'nav-item active' : 'nav-item'}
-            onClick={() => openSection('Settings')}
-            title={sidebarCollapsed ? tx('Settings') : undefined}
-            aria-label={tx('Settings')}
-          >
-            <Settings2 size={17} />
-            <span>{tx('Settings')}</span>
-          </button>
-          <a
-            className="nav-item"
-            href="https://dubbo-go-pixiu.github.io/docs/"
-            target="_blank"
-            rel="noreferrer"
-            title={sidebarCollapsed ? pickText(locale, '官方文档', 'Documentation') : undefined}
-            aria-label={pickText(locale, '官方文档', 'Documentation')}
-          >
-            <BookOpen size={17} />
-            <span>{pickText(locale, '官方文档', 'Documentation')}</span>
-          </a>
-        </div>
-      </aside>
+      <Sidebar
+        collapsed={sidebarCollapsed}
+        section={section}
+        locale={locale}
+        tx={tx}
+        routeCount={counts.resources}
+        onSelect={openSection}
+      />
       <main>
         <header className="topbar">
           <div className="topbar-leading">
@@ -383,10 +474,10 @@ function AppContent() {
             </div>
           </div>
           <div className="top-actions">
-            <div className={`status-live ${backendHealth}`} role="status">
+            <output className={`status-live ${backendHealth}`}>
               <i />
               <span>{healthLabel(locale, backendHealth)}</span>
-            </div>
+            </output>
             <button
               type="button"
               className="lang-btn"
@@ -404,51 +495,13 @@ function AppContent() {
             >
               {isDark ? <Sun size={17} /> : <Moon size={17} />}
             </button>
-            <div className="user-menu" ref={userMenuRef}>
-              <button
-                type="button"
-                className="user-menu-trigger"
-                aria-haspopup="menu"
-                aria-expanded={userMenuOpen}
-                onClick={() => setUserMenuOpen((open) => !open)}
-              >
-                <div className="avatar small">{username.charAt(0).toUpperCase()}</div>
-                <span className="user-menu-name">{username}</span>
-                <ChevronDown size={14} />
-              </button>
-              {userMenuOpen && (
-                <div className="user-menu-popover" role="menu">
-                  <div className="user-menu-header">
-                    <strong>{username}</strong>
-                    <span>{pickText(locale, '当前已登录', 'Signed in')}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="user-menu-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setUserMenuOpen(false)
-                      openSection('Account')
-                    }}
-                  >
-                    <UserRound size={15} />
-                    <span>{tx('Account')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="user-menu-item danger"
-                    role="menuitem"
-                    onClick={() => {
-                      setUserMenuOpen(false)
-                      setLogoutConfirmOpen(true)
-                    }}
-                  >
-                    <LogOut size={15} />
-                    <span>{pickText(locale, '退出登录', 'Log out')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            <TopbarUserMenu
+              username={username}
+              locale={locale}
+              tx={tx}
+              onAccount={() => openSection('Account')}
+              onRequestLogout={() => setLogoutConfirmOpen(true)}
+            />
           </div>
         </header>
         <div className="content">{content}</div>
@@ -482,10 +535,10 @@ function Overview({
   counts,
   onRoutes,
 }: {
-  locale: Locale
-  tx: (v: string) => string
-  counts: { resources: number; clusters: number; listeners: number }
-  onRoutes: () => void
+  readonly locale: Locale
+  readonly tx: (v: string) => string
+  readonly counts: { resources: number; clusters: number; listeners: number }
+  readonly onRoutes: () => void
 }) {
   const metrics = [
     ['API routes', String(counts.resources), GitBranch],

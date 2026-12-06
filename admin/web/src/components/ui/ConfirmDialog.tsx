@@ -65,21 +65,21 @@ export function ConfirmDialog({
     (isEnglish ? 'This action cannot be undone.' : '此操作无法撤销，请确认后再继续。')
 
   return (
-    <div
+    <dialog
+      open
       className="drawer-backdrop modal-backdrop"
-      role="presentation"
-      onClick={() => {
-        if (!busy) onCancel()
-      }}
+      aria-modal="true"
+      aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-desc"
     >
-      <div
-        className="confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="confirm-dialog-title"
-        aria-describedby="confirm-dialog-desc"
-        onClick={(event) => event.stopPropagation()}
-      >
+      <button
+        type="button"
+        className="drawer-backdrop-dismiss"
+        aria-label={resolvedCancel}
+        disabled={busy}
+        onClick={onCancel}
+      />
+      <div className="confirm-dialog">
         <div className="confirm-dialog-head">
           <div className={`confirm-dialog-icon${tone === 'primary' ? ' primary' : ''}`}>
             <AlertTriangle size={18} />
@@ -103,6 +103,6 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   )
 }

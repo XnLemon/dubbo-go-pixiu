@@ -57,8 +57,8 @@ function readInitialLocale(): Locale {
 }
 
 export function PreferencesProvider({ children }: { readonly children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>(readInitialTheme)
-  const [locale, setLocaleState] = useState<Locale>(readInitialLocale)
+  const [theme, setTheme] = useState<Theme>(readInitialTheme)
+  const [locale, setLocale] = useState<Locale>(readInitialLocale)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -82,14 +82,12 @@ export function PreferencesProvider({ children }: { readonly children: React.Rea
     }
   }, [locale])
 
-  const setTheme = useCallback((next: Theme) => setThemeState(next), [])
   const toggleTheme = useCallback(
-    () => setThemeState((current) => (current === 'dark' ? 'light' : 'dark')),
+    () => setTheme((current) => (current === 'dark' ? 'light' : 'dark')),
     [],
   )
-  const setLocale = useCallback((next: Locale) => setLocaleState(next), [])
   const toggleLocale = useCallback(
-    () => setLocaleState((current) => (current === 'zh-CN' ? 'en-US' : 'zh-CN')),
+    () => setLocale((current) => (current === 'zh-CN' ? 'en-US' : 'zh-CN')),
     [],
   )
 

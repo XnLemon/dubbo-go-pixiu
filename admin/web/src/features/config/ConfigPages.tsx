@@ -157,14 +157,15 @@ function Editor({
   }, [saving, onClose])
 
   return (
-    <div className="drawer-backdrop" onClick={() => !saving && onClose()}>
-      <aside
-        className="drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <dialog open className="drawer-backdrop" aria-modal="true" aria-label={title}>
+      <button
+        type="button"
+        className="drawer-backdrop-dismiss"
+        aria-label={tx('取消')}
+        disabled={saving}
+        onClick={onClose}
+      />
+      <div className="drawer">
         <div className="drawer-head">
           <div>
             <h2>{title}</h2>
@@ -212,8 +213,8 @@ function Editor({
             {saving ? tx('保存中…') : tx('保存')}
           </button>
         </div>
-      </aside>
-    </div>
+      </div>
+    </dialog>
   )
 }
 
@@ -320,39 +321,220 @@ function configRow(kind: Kind, item: JsonObject, index: number, locale: Locale):
   }
 }
 
+const configSpecs: Record<
+  Kind,
+  {
+    readonly title: string
+    readonly enNoun: string
+    readonly desc: string
+    readonly typeColumn: string
+    readonly detailColumn: string
+    readonly icon: typeof Boxes
+    readonly detailIcon: typeof Server
+  }
+> = {
+  cluster: {
+    title: '集群',
+    enNoun: 'cluster',
+    desc: '管理 Dubbo 集群、注册中心和服务端点。',
+    typeColumn: '类型',
+    detailColumn: '服务端点',
+    icon: Boxes,
+    detailIcon: Server,
+  },
+  listener: {
+    title: '监听器',
+    enNoun: 'listener',
+    desc: '管理监听地址、端口、协议和路由匹配。',
+    typeColumn: '协议',
+    detailColumn: '路由',
+    icon: Network,
+    detailIcon: Radio,
+  },
+  plugin: {
+    title: '插件组',
+    enNoun: 'plugin group',
+    desc: '管理网关过滤器插件组及其执行顺序。',
+    typeColumn: '插件',
+    detailColumn: '执行配置',
+    icon: Code2,
+    detailIcon: SlidersHorizontal,
+  },
+}
+
+const configApis: Record<
+  Kind,
+  {
+    readonly list: () => Promise<JsonObject[]>
+    readonly detail: (id: string) => Promise<unknown>
+    readonly save: (content: string, mode: 'create' | 'edit') => Promise<unknown>
+    readonly remove: (id: string) => Promise<unknown>
+  }
+> = {
+  cluster: {
+    list: () => clusterApi.list(),
+    detail: (id) => clusterApi.detail(id),
+    save: (content, mode) => clusterApi.save(content, mode === 'create' ? 'PUT' : 'POST'),
+    remove: (id) => clusterApi.remove(id),
+  },
+  listener: {
+    list: () => listenerApi.list(),
+    detail: (id) => listenerApi.detail(id),
+    save: (content, mode) => listenerApi.save(content, mode === 'create' ? 'PUT' : 'POST'),
+    remove: (id) => listenerApi.remove(id),
+  },
+  plugin: {
+    list: () => pluginGroupApi.list(),
+    detail: (id) => pluginGroupApi.detail(id),
+    save: (content, mode) => pluginGroupApi.save(content, mode === 'create' ? 'POST' : 'PUT'),
+    remove: (id) => pluginGroupApi.remove(id),
+  },
+}
+
+function configStatusLabel(locale: Locale, value: ConfigFilter) {
+  if (value === 'All') return translateText(locale, '全部')
+  if (value === 'Connected') return translateText(locale, '已连接')
+  return translateText(locale, '待配置')
+}
+
+function configActionTitle(kind: Kind, locale: Locale, mode: 'create' | 'edit') {
+  const spec = configSpecs[kind]
+  if (locale === 'en-US') {
+    const verb = mode === 'create' ? 'Create' : 'Edit'
+    return `${verb} ${spec.enNoun}`
+  }
+  const verb = mode === 'create' ? '新建' : '编辑'
+  return `${verb}${spec.title}`
+}
+
+function configDeleteTitle(kind: Kind, locale: Locale, id: string) {
+  const spec = configSpecs[kind]
+  if (locale === 'en-US') return `Delete ${spec.enNoun} “${id}”?`
+  return `确认删除${spec.title}“${id}”？`
+}
+
+function ConfigListContent({
+  kind,
+  locale,
+  loading,
+  error,
+  rows,
+  filtered,
+  onRetry,
+  onCreate,
+  onEdit,
+  onRequestDelete,
+}: {
+  readonly kind: Kind
+  readonly locale: Locale
+  readonly loading: boolean
+  readonly error: string
+  readonly rows: ConfigRow[]
+  readonly filtered: ConfigRow[]
+  readonly onRetry: () => void
+  readonly onCreate: () => void
+  readonly onEdit: (item: JsonObject) => void
+  readonly onRequestDelete: (id: string) => void
+}) {
+  const tx = (value: string) => translateText(locale, value)
+  const spec = configSpecs[kind]
+  const title = tx(spec.title)
+  const Icon = spec.icon
+  const DetailIcon = spec.detailIcon
+
+  if (loading) return <div className="loading-skeleton" />
+  if (error) return <ErrorState message={error} retry={onRetry} locale={locale} />
+  if (rows.length === 0) {
+    return (
+      <div className="empty">
+        <Icon size={27} />
+        <b>
+          {tx('暂无')}
+          {title}
+        </b>
+        <span>{tx('点击右上角新建配置。')}</span>
+        <button type="button" className="primary" onClick={onCreate}>
+          {configActionTitle(kind, locale, 'create')}
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{title}</th>
+            <th>{tx(spec.typeColumn)}</th>
+            <th>{tx(spec.detailColumn)}</th>
+            <th>{tx('状态')}</th>
+            <th>{tx('更新时间')}</th>
+            <th aria-label={tx('操作')} />
+          </tr>
+        </thead>
+        <tbody>
+          {filtered.map((row) => (
+            <tr key={row.id}>
+              <td>
+                <b>{row.title}</b>
+                <small>{row.subtitle}</small>
+              </td>
+              <td>
+                <span className="mono">{row.kindLabel}</span>
+              </td>
+              <td>
+                <span className="target" title={row.detail}>
+                  <DetailIcon size={16} />
+                  <span className="target-text">{row.detail}</span>
+                </span>
+              </td>
+              <td>
+                <span className={`badge ${row.status.toLowerCase()}`}>
+                  <i />
+                  {configStatusLabel(locale, row.status)}
+                </span>
+              </td>
+              <td>
+                <span className="muted">—</span>
+              </td>
+              <td>
+                <div className="row-actions">
+                  <button type="button" className="link-btn" onClick={() => onEdit(row.item)}>
+                    {tx('编辑')}
+                  </button>
+                  <button
+                    type="button"
+                    className="link-btn danger-link"
+                    onClick={() => {
+                      const id = configIdentity(kind, row.item)
+                      if (id) onRequestDelete(id)
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    {tx('删除')}
+                  </button>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {filtered.length === 0 && (
+        <div className="empty compact-empty">
+          {pickText(locale, `没有匹配的${spec.title}`, `No matching ${title.toLowerCase()}`)}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale: Locale }) {
   const toast = useToast()
-  const spec =
-    kind === 'cluster'
-      ? {
-          title: '集群',
-          desc: '管理 Dubbo 集群、注册中心和服务端点。',
-          icon: Boxes,
-          detailIcon: Server,
-        }
-      : kind === 'listener'
-        ? {
-            title: '监听器',
-            desc: '管理监听地址、端口、协议和路由匹配。',
-            icon: Network,
-            detailIcon: Radio,
-          }
-        : {
-            title: '插件组',
-            desc: '管理网关过滤器插件组及其执行顺序。',
-            icon: Code2,
-            detailIcon: SlidersHorizontal,
-          }
+  const spec = configSpecs[kind]
+  const api = configApis[kind]
   const tx = (value: string) => translateText(locale, value)
   const title = tx(spec.title)
-  const noun =
-    locale === 'en-US'
-      ? kind === 'cluster'
-        ? 'cluster'
-        : kind === 'listener'
-          ? 'listener'
-          : 'plugin group'
-      : spec.title
   const [items, setItems] = useState<JsonObject[]>([])
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<ConfigFilter>('All')
@@ -368,19 +550,12 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
   const [saving, setSaving] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<{ id: string } | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const Icon = spec.icon
-  const DetailIcon = spec.detailIcon
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const data =
-        kind === 'cluster'
-          ? await clusterApi.list()
-          : kind === 'listener'
-            ? await listenerApi.list()
-            : await pluginGroupApi.list()
+      const data = await configApis[kind].list()
       setItems(Array.isArray(data) ? data : [])
     } catch (e) {
       setError(e instanceof Error ? e.message : translateText(locale, '加载失败'))
@@ -400,12 +575,7 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
     const id = configIdentity(kind, item)
     setEditor({ mode: 'edit', id, value: '', loading: true, error: '' })
     try {
-      const value =
-        kind === 'cluster'
-          ? await clusterApi.detail(id)
-          : kind === 'listener'
-            ? await listenerApi.detail(id)
-            : await pluginGroupApi.detail(id)
+      const value = await api.detail(id)
       setEditor({
         mode: 'edit',
         id,
@@ -414,9 +584,8 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
         error: '',
       })
     } catch (e) {
-      const msg = e instanceof Error ? e.message : tx('加载详情失败')
       setEditor(null)
-      toast.error(msg)
+      toast.error(e instanceof Error ? e.message : tx('加载详情失败'))
     }
   }
 
@@ -425,11 +594,7 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
     setSaving(true)
     setEditor((current) => (current ? { ...current, error: '' } : current))
     try {
-      if (kind === 'cluster')
-        await clusterApi.save(editor.value, editor.mode === 'create' ? 'PUT' : 'POST')
-      else if (kind === 'listener')
-        await listenerApi.save(editor.value, editor.mode === 'create' ? 'PUT' : 'POST')
-      else await pluginGroupApi.save(editor.value, editor.mode === 'create' ? 'POST' : 'PUT')
+      await api.save(editor.value, editor.mode)
       setEditor(null)
       toast.success(tx('配置已保存。'))
       await load()
@@ -445,9 +610,7 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
     if (!pendingDelete) return
     setDeleting(true)
     try {
-      if (kind === 'cluster') await clusterApi.remove(pendingDelete.id)
-      else if (kind === 'listener') await listenerApi.remove(pendingDelete.id)
-      else await pluginGroupApi.remove(pendingDelete.id)
+      await api.remove(pendingDelete.id)
       setPendingDelete(null)
       toast.success(tx('配置已删除。'))
       await load()
@@ -481,12 +644,12 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
       ),
     [query, rows, status],
   )
-  const statusLabel = (value: ConfigFilter) =>
-    value === 'All' ? tx('全部') : value === 'Connected' ? tx('已连接') : tx('待配置')
-  const actionTitle = (mode: 'create' | 'edit') =>
-    locale === 'en-US'
-      ? `${mode === 'create' ? 'Create' : 'Edit'} ${noun}`
-      : `${mode === 'create' ? '新建' : '编辑'}${spec.title}`
+  const searchLabel = pickText(locale, `搜索${title}`, `Search ${title}`)
+  const searchPlaceholder = pickText(
+    locale,
+    `搜索${title}、配置或地址`,
+    `Search ${title}, config, or address`,
+  )
 
   return (
     <div className="page-resource data-prototype">
@@ -501,7 +664,7 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
             </button>
             <button type="button" className="primary" onClick={openCreate}>
               <Plus size={15} />
-              {actionTitle('create')}
+              {configActionTitle(kind, locale, 'create')}
             </button>
           </>
         }
@@ -511,8 +674,8 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
           <label className="search">
             <Search size={16} />
             <input
-              aria-label={`${locale === 'en-US' ? 'Search ' : '搜索'}${title}`}
-              placeholder={`${locale === 'en-US' ? 'Search ' : '搜索'}${title}${locale === 'en-US' ? ', config, or address' : '、配置或地址'}`}
+              aria-label={searchLabel}
+              placeholder={searchPlaceholder}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -525,117 +688,28 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
                 className={`filter ${status === value ? 'active' : ''}`}
                 onClick={() => setStatus(value)}
               >
-                {statusLabel(value)} <span>{counts[value]}</span>
+                {configStatusLabel(locale, value)} <span>{counts[value]}</span>
               </button>
             ))}
           </div>
         </div>
-        {loading ? (
-          <div className="loading-skeleton" />
-        ) : error ? (
-          <ErrorState message={error} retry={() => void load()} locale={locale} />
-        ) : rows.length === 0 ? (
-          <div className="empty">
-            <Icon size={27} />
-            <b>
-              {tx('暂无')}
-              {title}
-            </b>
-            <span>{tx('点击右上角新建配置。')}</span>
-            <button type="button" className="primary" onClick={openCreate}>
-              {actionTitle('create')}
-            </button>
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>{title}</th>
-                  <th>
-                    {kind === 'cluster'
-                      ? tx('类型')
-                      : kind === 'listener'
-                        ? tx('协议')
-                        : tx('插件')}
-                  </th>
-                  <th>
-                    {kind === 'cluster'
-                      ? tx('服务端点')
-                      : kind === 'listener'
-                        ? tx('路由')
-                        : tx('执行配置')}
-                  </th>
-                  <th>{tx('状态')}</th>
-                  <th>{tx('更新时间')}</th>
-                  <th aria-label={tx('操作')} />
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((row) => (
-                  <tr key={row.id}>
-                    <td>
-                      <b>{row.title}</b>
-                      <small>{row.subtitle}</small>
-                    </td>
-                    <td>
-                      <span className="mono">{row.kindLabel}</span>
-                    </td>
-                    <td>
-                      <span className="target" title={row.detail}>
-                        <DetailIcon size={16} />
-                        <span className="target-text">{row.detail}</span>
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`badge ${row.status.toLowerCase()}`}>
-                        <i />
-                        {statusLabel(row.status)}
-                      </span>
-                    </td>
-                    <td>
-                      <span className="muted">—</span>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="link-btn"
-                          onClick={() => void openEdit(row.item)}
-                        >
-                          {tx('编辑')}
-                        </button>
-                        <button
-                          type="button"
-                          className="link-btn danger-link"
-                          onClick={() => {
-                            const id = configIdentity(kind, row.item)
-                            if (id) setPendingDelete({ id })
-                          }}
-                        >
-                          <Trash2 size={14} />
-                          {tx('删除')}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {filtered.length === 0 && (
-              <div className="empty compact-empty">
-                {locale === 'en-US'
-                  ? `No matching ${title.toLowerCase()}`
-                  : `没有匹配的${spec.title}`}
-              </div>
-            )}
-          </div>
-        )}
+        <ConfigListContent
+          kind={kind}
+          locale={locale}
+          loading={loading}
+          error={error}
+          rows={rows}
+          filtered={filtered}
+          onRetry={() => void load()}
+          onCreate={openCreate}
+          onEdit={(item) => void openEdit(item)}
+          onRequestDelete={(id) => setPendingDelete({ id })}
+        />
       </div>
       {editor && (
         <Editor
           locale={locale}
-          title={actionTitle(editor.mode)}
+          title={configActionTitle(kind, locale, editor.mode)}
           value={editor.value}
           error={editor.error}
           loading={editor.loading}
@@ -648,13 +722,7 @@ function ConfigListPage({ kind, locale }: { readonly kind: Kind; readonly locale
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         locale={locale}
-        title={
-          pendingDelete
-            ? locale === 'en-US'
-              ? `Delete ${noun} “${pendingDelete.id}”?`
-              : `确认删除${spec.title}“${pendingDelete.id}”？`
-            : ''
-        }
+        title={pendingDelete ? configDeleteTitle(kind, locale, pendingDelete.id) : ''}
         description={pickText(
           locale,
           '删除后该配置将从当前网关管理后台中移除，请确认未影响正在运行的路由。',
@@ -1514,6 +1582,12 @@ export function BaseInfoPage({ locale }: { readonly locale: Locale }) {
   )
 }
 
+function yamlSaveLabel(locale: Locale, saving: boolean, exists: boolean) {
+  if (saving) return translateText(locale, '保存中…')
+  if (exists) return pickText(locale, '保存更新', 'Save changes')
+  return pickText(locale, '创建配置', 'Create configuration')
+}
+
 function SingleYamlPage({
   locale,
   title,
@@ -1563,11 +1637,7 @@ function SingleYamlPage({
             )}
             <button type="button" className="primary" disabled={loading || saving} onClick={onSave}>
               <Save size={14} />
-              {saving
-                ? tx('保存中…')
-                : exists
-                  ? pickText(locale, '保存更新', 'Save changes')
-                  : pickText(locale, '创建配置', 'Create configuration')}
+              {yamlSaveLabel(locale, saving, exists)}
             </button>
           </>
         }

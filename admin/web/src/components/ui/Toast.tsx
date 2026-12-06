@@ -66,9 +66,9 @@ export function ToastProvider({ children }: { readonly children: React.ReactNode
     <ToastContext.Provider value={value}>
       {children}
       {items.length > 0 && (
-        <div className="toast-viewport" role="region" aria-live="polite" aria-label="Notifications">
+        <section className="toast-viewport" aria-live="polite" aria-label="Notifications">
           {items.map((item) => (
-            <div className={`toast-item ${item.tone}`} key={item.id} role="status">
+            <output className={`toast-item ${item.tone}`} key={item.id}>
               {item.tone === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
               <span>{item.text}</span>
               <button
@@ -79,9 +79,9 @@ export function ToastProvider({ children }: { readonly children: React.ReactNode
               >
                 <X size={14} />
               </button>
-            </div>
+            </output>
           ))}
-        </div>
+        </section>
       )}
     </ToastContext.Provider>
   )
