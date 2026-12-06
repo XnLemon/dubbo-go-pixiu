@@ -17,29 +17,89 @@
  * under the License.
  */
 
+import { useEffect } from 'react'
+import { AlertTriangle } from 'lucide-react'
+import type { Locale } from '../../i18n'
+
+type ConfirmDialogProps = {
+  readonly open: boolean
+  readonly locale?: Locale
+  readonly title: string
+  readonly description?: string
+  readonly confirmLabel?: string
+  readonly cancelLabel?: string
+  readonly tone?: 'danger' | 'primary'
+  readonly busy?: boolean
+  readonly onConfirm: () => void
+  readonly onCancel: () => void
+}
+
 export function ConfirmDialog({
   open,
-  title = '确认操作',
+  locale = 'zh-CN',
+  title,
+  description,
+  confirmLabel,
+  cancelLabel,
+  tone = 'danger',
+  busy = false,
   onConfirm,
   onCancel,
-}: {
-  open: boolean
-  title?: string
-  onConfirm: () => void
-  onCancel: () => void
-}) {
+}: ConfirmDialogProps) {
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, busy, onCancel])
+
   if (!open) return null
+
+  const isEnglish = locale === 'en-US'
+  const resolvedCancel = cancelLabel || (isEnglish ? 'Cancel' : '取消')
+  const resolvedConfirm = confirmLabel || (isEnglish ? 'Confirm' : '确认')
+  const resolvedDesc =
+    description ||
+    (isEnglish ? 'This action cannot be undone.' : '此操作无法撤销，请确认后再继续。')
+
   return (
-    <div className="drawer-backdrop">
-      <div className="confirm-dialog">
-        <h3>{title}</h3>
-        <p>此操作无法撤销，请确认继续。</p>
-        <div>
-          <button className="secondary" onClick={onCancel}>
-            取消
+    <div
+      className="drawer-backdrop modal-backdrop"
+      role="presentation"
+      onClick={() => {
+        if (!busy) onCancel()
+      }}
+    >
+      <div
+        className="confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        aria-describedby="confirm-dialog-desc"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="confirm-dialog-head">
+          <div className={`confirm-dialog-icon${tone === 'primary' ? ' primary' : ''}`}>
+            <AlertTriangle size={18} />
+          </div>
+          <div>
+            <h3 id="confirm-dialog-title">{title}</h3>
+            <p id="confirm-dialog-desc">{resolvedDesc}</p>
+          </div>
+        </div>
+        <div className="confirm-dialog-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
+            {resolvedCancel}
           </button>
-          <button className="primary" onClick={onConfirm}>
-            确认
+          <button
+            type="button"
+            className={tone === 'danger' ? 'danger-btn' : 'primary'}
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {resolvedConfirm}
           </button>
         </div>
       </div>

@@ -17,32 +17,39 @@
  * under the License.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Boxes,
-  CircleHelp,
+  ChevronDown,
   Gauge,
   GitBranch,
   LayoutDashboard,
-  LifeBuoy,
+  LogOut,
+  Moon,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
+  Sun,
   UserRound,
 } from 'lucide-react'
+import oakleafLogo from '../assets/apache-oakleaf.svg'
 import '../styles.css'
 import { Providers } from './providers'
+import { usePreferences } from './preferences'
+import { pickText, translateText, type Locale } from '../i18n'
 import { clusterApi } from '../services/cluster-api'
 import { listenerApi } from '../services/listener-api'
 import { profileApi } from '../services/profile-api'
 import { readSession } from '../services/session'
 import { routeBindingApi } from '../services/route-binding-api'
+import { ConfirmDialog, PageHeader } from '../components/ui'
 import {
   BaseInfoPage,
   ClusterConfigPage,
@@ -54,30 +61,40 @@ import {
 } from '../features/config/ConfigPages'
 import { AccountPage } from '../features/profile/AccountPage'
 
-const nav = [
-  ['Overview', LayoutDashboard],
-  ['API routes', GitBranch],
-  ['Clusters', Boxes],
-  ['Listeners', Network],
-  ['Plugin groups', SlidersHorizontal],
-  ['Rate limiting', Gauge],
-  ['OPA policies', ShieldCheck],
+const navGroups = [
+  {
+    id: 'core',
+    zh: '核心路由',
+    en: 'Core',
+    items: [
+      ['Overview', LayoutDashboard],
+      ['API routes', GitBranch],
+    ],
+  },
+  {
+    id: 'infra',
+    zh: '基础设施',
+    en: 'Infrastructure',
+    items: [
+      ['Clusters', Boxes],
+      ['Listeners', Network],
+      ['Plugin groups', SlidersHorizontal],
+    ],
+  },
+  {
+    id: 'policies',
+    zh: '流量与安全',
+    en: 'Policies',
+    items: [
+      ['Rate limiting', Gauge],
+      ['OPA policies', ShieldCheck],
+    ],
+  },
 ] as const
-const zhMap: Record<string, string> = {
-  Overview: '总览',
-  'API routes': 'API 路由',
-  Clusters: '集群',
-  Listeners: '监听器',
-  'Plugin groups': '插件组',
-  'Rate limiting': '限流',
-  'OPA policies': 'OPA 策略',
-  Account: '个人中心',
-  Settings: '设置',
-  'Docs & support': '文档与支持',
-  'All systems operational': '系统运行正常',
-  'New API route': '新建 API 路由',
-}
-type Section = (typeof nav)[number][0] | 'Settings' | 'Account'
+
+type NavSection = (typeof navGroups)[number]['items'][number][0]
+type Section = NavSection | 'Settings' | 'Account'
+type BackendHealth = 'checking' | 'connected' | 'degraded' | 'offline'
 
 const sectionPaths: Record<Section, string> = {
   Overview: '/gateway/overview',
@@ -92,7 +109,7 @@ const sectionPaths: Record<Section, string> = {
 }
 
 function routeNameForPath(pathname: string): string | undefined {
-  const match = /^\/gateway\/api-routes\/([^/]+)\/?$/.exec(pathname)
+  const match = pathname.match(/^\/gateway\/api-routes\/([^/]+)\/?$/)
   if (!match) return undefined
   try {
     return decodeURIComponent(match[1])
@@ -102,15 +119,25 @@ function routeNameForPath(pathname: string): string | undefined {
 }
 
 function sectionForPath(pathname: string): Section {
-  let path = pathname
-  while (path.length > 1 && path.endsWith('/')) {
-    path = path.slice(0, -1)
-  }
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
   if (path === sectionPaths['API routes'] || routeNameForPath(path)) return 'API routes'
   const entry = (Object.entries(sectionPaths) as [Section, string][]).find(
     ([, sectionPath]) => sectionPath === path,
   )
   return entry?.[0] ?? 'Overview'
+}
+
+function healthLabel(locale: Locale, health: BackendHealth) {
+  switch (health) {
+    case 'checking':
+      return pickText(locale, '正在检测后端…', 'Checking backend…')
+    case 'connected':
+      return pickText(locale, '后端已连接', 'Backend connected')
+    case 'degraded':
+      return pickText(locale, '部分接口异常', 'Partial connectivity')
+    case 'offline':
+      return pickText(locale, '后端连接异常', 'Backend unreachable')
+  }
 }
 
 export function App() {
@@ -124,8 +151,11 @@ export function App() {
 function AppContent() {
   const location = useLocation()
   const navigate = useNavigate()
+  const { theme, locale, toggleTheme, toggleLocale } = usePreferences()
+  const isDark = theme === 'dark'
   const routeName = routeNameForPath(location.pathname)
   const section = sectionForPath(location.pathname)
+
   const openSection = useCallback(
     (nextSection: Section) => {
       const path = sectionPaths[nextSection]
@@ -133,6 +163,7 @@ function AppContent() {
     },
     [location.pathname, navigate],
   )
+
   const openRoute = useCallback(
     (name: string | null) => {
       const path = name
@@ -142,24 +173,36 @@ function AppContent() {
     },
     [location.pathname, navigate],
   )
-  const [dark, setDark] = useState(true)
-  const [language, setLanguage] = useState<'zh' | 'en'>('zh')
+
   const username = readSession()?.username || 'admin'
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem('pixiu_sidebar_collapsed') === '1',
   )
-  const [sidebarMotion, setSidebarMotion] = useState<'idle' | 'collapsing' | 'expanding'>('idle')
   const [counts, setCounts] = useState({ resources: 0, clusters: 0, listeners: 0 })
+  const [backendHealth, setBackendHealth] = useState<BackendHealth>('checking')
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const userMenuRef = useRef<HTMLDivElement | null>(null)
+
   const updateResourceCount = useCallback(
     (count: number) =>
       setCounts((value) => (value.resources === count ? value : { ...value, resources: count })),
     [],
   )
-  const locale = language === 'zh' ? 'zh-CN' : 'en-US'
-  const tx = (value: string) => (language === 'zh' ? zhMap[value] || value : value)
+
+  const tx = useCallback((value: string) => translateText(locale, value), [locale])
+
   useEffect(() => {
+    let active = true
     Promise.allSettled([routeBindingApi.list('draft'), clusterApi.list(), listenerApi.list()]).then(
-      ([resources, clusters, listeners]) =>
+      ([resources, clusters, listeners]) => {
+        if (!active) return
+        const results = [resources, clusters, listeners]
+        const fulfilled = results.filter((result) => result.status === 'fulfilled').length
+        setBackendHealth(
+          fulfilled === results.length ? 'connected' : fulfilled > 0 ? 'degraded' : 'offline',
+        )
         setCounts({
           resources:
             resources.status === 'fulfilled' && Array.isArray(resources.value)
@@ -173,13 +216,38 @@ function AppContent() {
             listeners.status === 'fulfilled' && Array.isArray(listeners.value)
               ? listeners.value.length
               : 0,
-        }),
+        })
+      },
     )
+    return () => {
+      active = false
+    }
   }, [section])
+
   useEffect(() => {
     localStorage.setItem('pixiu_sidebar_collapsed', sidebarCollapsed ? '1' : '0')
   }, [sidebarCollapsed])
-  const logout = async () => {
+
+  useEffect(() => {
+    if (!userMenuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setUserMenuOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setUserMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [userMenuOpen])
+
+  const performLogout = async () => {
+    setLoggingOut(true)
     try {
       await profileApi.logout()
     } catch {
@@ -188,96 +256,87 @@ function AppContent() {
     localStorage.removeItem('pixiu_session')
     window.location.assign('/login')
   }
+
   const sidebarToggleLabel = sidebarCollapsed
-    ? language === 'zh'
-      ? '展开侧边栏'
-      : 'Expand sidebar'
-    : language === 'zh'
-      ? '折叠侧边栏'
-      : 'Collapse sidebar'
-  const toggleSidebar = () => {
-    const next = !sidebarCollapsed
-    setSidebarCollapsed(next)
-    setSidebarMotion(next ? 'collapsing' : 'expanding')
-  }
-  const content = useMemo(() => {
-    if (section === 'Overview') {
-      return (
+    ? pickText(locale, '展开侧边栏', 'Expand sidebar')
+    : pickText(locale, '折叠侧边栏', 'Collapse sidebar')
+
+  const themeToggleLabel = isDark
+    ? pickText(locale, '切换为浅色主题', 'Switch to light theme')
+    : pickText(locale, '切换为深色主题', 'Switch to dark theme')
+
+  const content = useMemo(
+    () =>
+      section === 'Overview' ? (
         <Overview
-          language={language}
+          locale={locale}
           tx={tx}
           counts={counts}
           onRoutes={() => openSection('API routes')}
         />
-      )
-    }
-
-    const sectionPages: Record<Exclude<Section, 'Overview'>, React.ReactNode> = {
-      'API routes': (
+      ) : section === 'API routes' ? (
         <ResourcePage
           locale={locale}
           routeName={routeName}
           onRouteSelect={openRoute}
           onCountChange={updateResourceCount}
         />
+      ) : section === 'Clusters' ? (
+        <ClusterConfigPage locale={locale} />
+      ) : section === 'Listeners' ? (
+        <ListenerConfigPage locale={locale} />
+      ) : section === 'Plugin groups' ? (
+        <PluginGroupConfigPage locale={locale} />
+      ) : section === 'Rate limiting' ? (
+        <RateLimitPage locale={locale} />
+      ) : section === 'Settings' ? (
+        <BaseInfoPage locale={locale} />
+      ) : section === 'Account' ? (
+        <AccountPage locale={locale} />
+      ) : (
+        <OpaPage locale={locale} />
       ),
-      Clusters: <ClusterConfigPage locale={locale} />,
-      Listeners: <ListenerConfigPage locale={locale} />,
-      'Plugin groups': <PluginGroupConfigPage locale={locale} />,
-      'Rate limiting': <RateLimitPage locale={locale} />,
-      Settings: <BaseInfoPage locale={locale} />,
-      Account: <AccountPage language={language} />,
-      'OPA policies': <OpaPage locale={locale} />,
-    }
-    return sectionPages[section]
-  }, [
-    section,
-    language,
-    locale,
-    counts,
-    updateResourceCount,
-    routeName,
-    openRoute,
-    openSection,
-  ])
+    [section, locale, tx, counts, updateResourceCount, routeName, openRoute, openSection],
+  )
+
   return (
     <div
-      className={`${dark ? 'app dark' : 'app'}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${sidebarMotion !== 'idle' ? ` sidebar-${sidebarMotion}` : ''}`}
+      className={`${isDark ? 'app dark' : 'app'}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}
     >
       <aside className={`sidebar${sidebarCollapsed ? ' collapsed' : ''}`}>
         <div className="brand">
-          <div className="brand-mark">P</div>
-          <div>
+          <div className="brand-mark">
+            <img src={oakleafLogo} alt="Apache Pixiu" />
+          </div>
+          <div className="brand-text">
             <strong>PIXIU</strong>
-            <span>Gateway Admin · v2</span>
+            <span>Gateway Admin</span>
           </div>
         </div>
-        <nav>
-          {nav.map(([label, Icon]) => (
-            <button
-              className={section === label ? 'nav-item active' : 'nav-item'}
-              onClick={() => openSection(label)}
-              key={label}
-              title={sidebarCollapsed ? tx(label) : undefined}
-              aria-label={tx(label)}
-            >
-              <Icon size={17} />
-              <span>{tx(label)}</span>
-              {label === 'API routes' && <em>{counts.resources}</em>}
-            </button>
+        <nav className="sidebar-nav" aria-label={pickText(locale, '主导航', 'Primary navigation')}>
+          {navGroups.map((group) => (
+            <div className="nav-group" key={group.id}>
+              <span className="nav-group-label">{pickText(locale, group.zh, group.en)}</span>
+              {group.items.map(([label, Icon]) => (
+                <button
+                  type="button"
+                  className={section === label ? 'nav-item active' : 'nav-item'}
+                  onClick={() => openSection(label)}
+                  key={label}
+                  title={sidebarCollapsed ? tx(label) : undefined}
+                  aria-label={tx(label)}
+                >
+                  <Icon size={17} />
+                  <span>{tx(label)}</span>
+                  {label === 'API routes' && <em>{counts.resources}</em>}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-bottom">
           <button
-            className={section === 'Account' ? 'nav-item active' : 'nav-item'}
-            onClick={() => openSection('Account')}
-            title={sidebarCollapsed ? tx('Account') : undefined}
-            aria-label={tx('Account')}
-          >
-            <UserRound size={17} />
-            <span>{tx('Account')}</span>
-          </button>
-          <button
+            type="button"
             className={section === 'Settings' ? 'nav-item active' : 'nav-item'}
             onClick={() => openSection('Settings')}
             title={sidebarCollapsed ? tx('Settings') : undefined}
@@ -286,44 +345,26 @@ function AppContent() {
             <Settings2 size={17} />
             <span>{tx('Settings')}</span>
           </button>
-          <button
+          <a
             className="nav-item"
-            title={sidebarCollapsed ? tx('Docs & support') : undefined}
-            aria-label={tx('Docs & support')}
+            href="https://dubbo-go-pixiu.github.io/docs/"
+            target="_blank"
+            rel="noreferrer"
+            title={sidebarCollapsed ? pickText(locale, '官方文档', 'Documentation') : undefined}
+            aria-label={pickText(locale, '官方文档', 'Documentation')}
           >
-            <CircleHelp size={17} />
-            <span>{tx('Docs & support')}</span>
-          </button>
-          <button
-            className="user user-action"
-            onClick={() => void logout()}
-            title={
-              sidebarCollapsed
-                ? language === 'zh'
-                  ? '点击退出登录'
-                  : 'Click to log out'
-                : undefined
-            }
-            aria-label={language === 'zh' ? '点击退出登录' : 'Click to log out'}
-          >
-            <div className="avatar">{username.charAt(0).toUpperCase()}</div>
-            <div>
-              <b>{username}</b>
-              <span>{language === 'zh' ? '点击退出登录' : 'Click to log out'}</span>
-            </div>
-          </button>
+            <BookOpen size={17} />
+            <span>{pickText(locale, '官方文档', 'Documentation')}</span>
+          </a>
         </div>
       </aside>
-      <main
-        onAnimationEnd={(event) => {
-          if (event.animationName.startsWith('sidebar-main-')) setSidebarMotion('idle')
-        }}
-      >
+      <main>
         <header className="topbar">
           <div className="topbar-leading">
             <button
+              type="button"
               className="icon-btn sidebar-toggle-btn"
-              onClick={toggleSidebar}
+              onClick={() => setSidebarCollapsed((current) => !current)}
               aria-label={sidebarToggleLabel}
               title={sidebarToggleLabel}
             >
@@ -332,42 +373,116 @@ function AppContent() {
             <div className="crumb">
               <span>Pixiu</span>
               <span>/</span>
-              <b>{section === 'Settings' ? tx('Settings') : tx(section)}</b>
+              <b>{tx(section)}</b>
+              {routeName && (
+                <>
+                  <span>/</span>
+                  <span className="mono">{routeName}</span>
+                </>
+              )}
             </div>
           </div>
           <div className="top-actions">
-            <div className="status-live">
+            <div className={`status-live ${backendHealth}`} role="status">
               <i />
-              {tx('All systems operational')}
+              <span>{healthLabel(locale, backendHealth)}</span>
             </div>
             <button
+              type="button"
               className="lang-btn"
-              onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}
+              onClick={toggleLocale}
+              title={pickText(locale, '切换为英文', 'Switch to Chinese')}
             >
-              {language === 'zh' ? 'EN' : '中'}
+              {locale === 'zh-CN' ? 'EN' : '中'}
             </button>
-            <button className="icon-btn" onClick={() => setDark(!dark)}>
-              {dark ? '☼' : '◐'}
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={toggleTheme}
+              aria-label={themeToggleLabel}
+              title={themeToggleLabel}
+            >
+              {isDark ? <Sun size={17} /> : <Moon size={17} />}
             </button>
-            <button className="icon-btn" title="Support">
-              <LifeBuoy size={17} />
-            </button>
-            <div className="avatar small">{username.charAt(0).toUpperCase()}</div>
+            <div className="user-menu" ref={userMenuRef}>
+              <button
+                type="button"
+                className="user-menu-trigger"
+                aria-haspopup="menu"
+                aria-expanded={userMenuOpen}
+                onClick={() => setUserMenuOpen((open) => !open)}
+              >
+                <div className="avatar small">{username.charAt(0).toUpperCase()}</div>
+                <span className="user-menu-name">{username}</span>
+                <ChevronDown size={14} />
+              </button>
+              {userMenuOpen && (
+                <div className="user-menu-popover" role="menu">
+                  <div className="user-menu-header">
+                    <strong>{username}</strong>
+                    <span>{pickText(locale, '当前已登录', 'Signed in')}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false)
+                      openSection('Account')
+                    }}
+                  >
+                    <UserRound size={15} />
+                    <span>{tx('Account')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="user-menu-item danger"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false)
+                      setLogoutConfirmOpen(true)
+                    }}
+                  >
+                    <LogOut size={15} />
+                    <span>{pickText(locale, '退出登录', 'Log out')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
         <div className="content">{content}</div>
       </main>
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        locale={locale}
+        title={pickText(locale, '确认退出登录？', 'Sign out of Pixiu Admin?')}
+        description={pickText(
+          locale,
+          '退出后需要重新输入用户名和密码才能继续管理网关配置。',
+          'You will need to sign in again to manage gateway configurations.',
+        )}
+        confirmLabel={
+          loggingOut
+            ? pickText(locale, '正在退出…', 'Signing out…')
+            : pickText(locale, '退出登录', 'Sign out')
+        }
+        tone="primary"
+        busy={loggingOut}
+        onCancel={() => setLogoutConfirmOpen(false)}
+        onConfirm={() => void performLogout()}
+      />
     </div>
   )
 }
 
 function Overview({
-  language,
+  locale,
   tx,
   counts,
   onRoutes,
 }: {
-  language: 'zh' | 'en'
+  locale: Locale
   tx: (v: string) => string
   counts: { resources: number; clusters: number; listeners: number }
   onRoutes: () => void
@@ -379,7 +494,7 @@ function Overview({
     ['P95 latency', '—', Activity],
   ] as const
   const recentChanges =
-    language === 'zh'
+    locale === 'zh-CN'
       ? ([
           ['新增路由', 'order.query', '/api/orders/:id', '8 分钟前', 'created'],
           ['更新集群', 'order-service', '连接配置已更新', '22 分钟前', 'updated'],
@@ -396,22 +511,22 @@ function Overview({
           ],
           ['Paused route', 'catalog.search', '/api/catalog/search', 'Yesterday', 'paused'],
         ] as const)
+
   return (
     <>
-      <div className="page-head">
-        <div>
-          <p className="eyebrow">{language === 'zh' ? '运行概览' : 'OPERATIONS OVERVIEW'}</p>
-          <h1>{language === 'zh' ? '网关运行概览' : 'Gateway overview'}</h1>
-          <p className="muted">
-            {language === 'zh'
-              ? '数据来自当前 Pixiu Admin backend。'
-              : 'Live counts from the Pixiu Admin backend.'}
-          </p>
-        </div>
-        <button className="primary" onClick={onRoutes}>
-          <GitBranch size={16} /> {tx('API routes')}
-        </button>
-      </div>
+      <PageHeader
+        title={pickText(locale, '网关运行概览', 'Gateway overview')}
+        description={pickText(
+          locale,
+          '汇总当前 Pixiu Admin 后端的实时配置规模与运行状态。',
+          'Live configuration counts from the connected Pixiu Admin backend.',
+        )}
+        actions={
+          <button type="button" className="primary" onClick={onRoutes}>
+            <GitBranch size={15} /> {tx('API routes')}
+          </button>
+        }
+      />
       <div className="metric-grid">
         {metrics.map(([label, value, Icon]) => (
           <div className="metric" key={label}>
@@ -422,12 +537,8 @@ function Overview({
             <strong>{value}</strong>
             <small>
               {label === 'P95 latency'
-                ? language === 'zh'
-                  ? '后端未提供指标接口'
-                  : 'No metrics endpoint'
-                : language === 'zh'
-                  ? '实时配置数量'
-                  : 'Live config count'}
+                ? pickText(locale, '后端暂未提供指标接口', 'No metrics endpoint yet')
+                : pickText(locale, '实时配置数量', 'Live config count')}
             </small>
           </div>
         ))}
@@ -436,45 +547,51 @@ function Overview({
         <section className="panel traffic">
           <div className="panel-head">
             <div>
-              <h2>{language === 'zh' ? '流量趋势' : 'Traffic volume'}</h2>
+              <h2>{pickText(locale, '流量趋势', 'Traffic volume')}</h2>
               <span>
-                {language === 'zh'
-                  ? '当前后端未提供流量指标接口'
-                  : 'The backend does not expose traffic metrics yet'}
+                {pickText(
+                  locale,
+                  '当前后端未提供流量指标接口',
+                  'The backend does not expose traffic metrics yet',
+                )}
               </span>
             </div>
             <span className="badge paused">
               <i />
-              {language === 'zh' ? '待接入' : 'Not available'}
+              {pickText(locale, '待接入', 'Not available')}
             </span>
           </div>
           <div className="unavailable">
-            <Activity size={28} />
-            <b>{language === 'zh' ? '暂无流量指标' : 'No traffic metrics'}</b>
+            <Activity size={26} />
+            <b>{pickText(locale, '暂无流量指标', 'No traffic metrics')}</b>
             <span>
-              {language === 'zh'
-                ? '配置管理接口已接通；指标接口加入后这里会自动接入。'
-                : 'Configuration APIs are connected. This panel is ready for a metrics endpoint.'}
+              {pickText(
+                locale,
+                '配置管理接口已接通；指标接口加入后这里会自动接入。',
+                'Configuration APIs are connected. This panel is ready for a metrics endpoint.',
+              )}
             </span>
           </div>
         </section>
         <section className="panel rank">
           <div className="panel-head">
             <div>
-              <h2>{language === 'zh' ? '请求排行' : 'Request ranking'}</h2>
+              <h2>{pickText(locale, '请求排行', 'Request ranking')}</h2>
               <span>
-                {language === 'zh' ? '按后台请求次数排序' : 'Ranked by backend request count'}
+                {pickText(locale, '按后台请求次数排序', 'Ranked by backend request count')}
               </span>
             </div>
             <BarChart3 size={17} />
           </div>
           <div className="unavailable request-rank-empty">
-            <BarChart3 size={28} />
-            <b>{language === 'zh' ? '待接入' : 'Pending integration'}</b>
+            <BarChart3 size={26} />
+            <b>{pickText(locale, '待接入', 'Pending integration')}</b>
             <span>
-              {language === 'zh'
-                ? '后续这里会列出后台请求次数排名'
-                : 'Backend request counts will be ranked here once metrics are connected.'}
+              {pickText(
+                locale,
+                '后续这里会列出后台请求次数排名。',
+                'Backend request counts will be ranked here once metrics are connected.',
+              )}
             </span>
           </div>
         </section>
@@ -482,16 +599,18 @@ function Overview({
       <section className="panel recent recent-changes">
         <div className="panel-head">
           <div>
-            <h2>{language === 'zh' ? '最近配置变更' : 'Recent configuration changes'}</h2>
+            <h2>{pickText(locale, '最近配置变更', 'Recent configuration changes')}</h2>
             <span>
-              {language === 'zh'
-                ? '网关资源的最近操作记录'
-                : 'Latest activity across gateway resources'}
+              {pickText(
+                locale,
+                '网关资源的最近操作记录',
+                'Latest activity across gateway resources',
+              )}
             </span>
           </div>
           <span className="badge draft">
             <i />
-            {language === 'zh' ? '演示数据' : 'Mock data'}
+            {pickText(locale, '演示数据', 'Mock data')}
           </span>
         </div>
         <div className="change-list">
